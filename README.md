@@ -1,12 +1,62 @@
 # Mercadinho (backend do Aroma Sabor OS)
 
-API REST em Java 21 / Spring Boot. Este documento descreve as **regras financeiras** implementadas e os contratos HTTP
+API REST em Java 23 / Spring Boot. Este documento descreve as **regras financeiras** implementadas e os contratos HTTP
 relacionados. A implementação é a fonte de verdade; qualquer divergência deve ser tratada como defeito de uma das
 partes, não resolvida silenciosamente.
 
 Principais classes: `SaleService`, `SaleDiscountAllocator`, `SaleGrossProfitCalculator`, `SaleRepository`
 (`getGrossProfitSummary`), `SalesReportService`, `DashboardService` e a migration
 `V11__add_historical_sale_item_financial_data.sql`. O consumo no frontend está descrito no README de `aroma-sabor-web`.
+
+## Execução com Docker
+
+Na raiz do backend, construa a imagem com `docker build -t mercadinho:local .`.
+Execute com `docker run --rm --env-file /caminho/para/ambiente-local.env -p 8080:8080 mercadinho:local`.
+O arquivo de ambiente deve fornecer `DB_URL` (URL JDBC acessível pelo container), `DB_USERNAME` e `DB_PASSWORD`.
+A aplicação precisa de PostgreSQL disponível e executa as migrations Flyway na inicialização; utilize um banco
+descartável para testes. Não inclua o arquivo de ambiente na imagem nem o versione.
+
+O container usa a porta `PORT` ou 8080 por padrão. Para outra porta, forneça `-e PORT=10000` e ajuste o
+mapeamento para `-p 10000:10000`. No Render, configure as variáveis no serviço e utilize o runtime Docker.
+
+## Configuração de produção
+
+Ative o perfil `prod` com `SPRING_PROFILES_ACTIVE=prod`. Configure as variáveis no serviço, sem versionar segredos:
+
+| Variável | Obrigatória | Padrão | Finalidade / exemplo sem credenciais |
+| --- | --- | --- | --- |
+| `DB_URL` | Sim | Nenhum | URL JDBC, por exemplo `jdbc:postgresql://<host>:5432/<banco>?sslmode=require` |
+| `DB_USERNAME` | Sim | Nenhum | Usuário do PostgreSQL, por exemplo `operador_app` |
+| `DB_PASSWORD` | Sim | Nenhum | Senha fornecida como segredo, por exemplo `<segredo>` |
+| `SPRING_PROFILES_ACTIVE` | Para produção | Nenhum | `prod` |
+| `PORT` | Não | `8080` no container | Porta HTTP, por exemplo `10000`; o Render a fornece |
+| `TZ` | Não | Fuso padrão da JVM | Consulte a decisão de timezone abaixo antes de usar `America/Sao_Paulo` |
+| `CORS_ALLOWED_ORIGINS` | Para frontend de outra origem | Vazio em `prod` | Lista separada por vírgula, por exemplo `https://frontend.example.com` |
+| `DB_POOL_MAX_SIZE` | Não | `5` em `prod` | Máximo de conexões por instância, por exemplo `5` |
+| `DB_POOL_MIN_IDLE` | Não | `0` em `prod` | Mínimo de conexões ociosas, por exemplo `0` |
+| `DB_POOL_CONNECTION_TIMEOUT_MS` | Não | `2000` em `prod` | Espera máxima por conexão do pool em milissegundos, por exemplo `2000` |
+
+O CORS aceita origens HTTP/HTTPS exatas, sem wildcard ou credenciais, para os métodos GET, POST, PUT e DELETE
+e cabeçalhos `Content-Type` e `Accept`. Fora de `prod`, as origens locais `http://localhost:5173` e
+`http://127.0.0.1:5173` são o padrão e `Origin: null` continua permitido somente na consulta por código de
+barras. Em `prod`, configure explicitamente as origens necessárias; `Origin: null` não é permitido por padrão.
+CORS não substitui autenticação ou autorização.
+
+O Actuator expõe somente saúde, sem detalhes: `/actuator/health/liveness` verifica a aplicação e
+`/actuator/health/readiness` também verifica o banco. Recomenda-se configurar este último como health check HTTP
+do Render. Uma indisponibilidade compartilhada do banco pode levar o Render a reiniciar instâncias; monitore esse
+comportamento. O limite de espera do pool não limita todas as operações de rede: avalie `connectTimeout` e
+`socketTimeout` do JDBC para respeitar o prazo de health check. `idleTimeout` e `maxLifetime` permanecem nos
+padrões do Hikari; dimensione o pool considerando todas as instâncias e conexões administrativas.
+OpenAPI e Swagger UI ficam desativados no perfil `prod`.
+
+### Timezone
+
+Não é fixado um novo timezone nesta configuração. O horário operacional desejado é `America/Sao_Paulo`, mas
+as datas históricas usam `TIMESTAMP` sem fuso; serviços usam o fuso padrão da JVM e o trigger usa o fuso da
+sessão PostgreSQL. Antes de configurar `TZ` ou migrar dados, identifique o fuso usado para gravar o histórico,
+alinhe JVM e sessões do banco e teste vendas, virada do dia, turnos e relatórios em banco descartável. Alterar
+o fuso sem essa análise pode deslocar datas operacionais; não reinterprete dados históricos automaticamente.
 
 ## 1. Dados históricos dos itens vendidos
 

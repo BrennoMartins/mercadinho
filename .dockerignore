@@ -1,0 +1,13 @@
+.git
+.gradle
+build
+.idea
+.vscode
+**/.env*
+**/application-local.*
+**/application-*.local.*
+**/*.local
+**/*.log
+**/*.tmp
+**/*.swp
+**/*~
