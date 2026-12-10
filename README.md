@@ -19,6 +19,23 @@ descartável para testes. Não inclua o arquivo de ambiente na imagem nem o vers
 O container usa a porta `PORT` ou 8080 por padrão. Para outra porta, forneça `-e PORT=10000` e ajuste o
 mapeamento para `-p 10000:10000`. No Render, configure as variáveis no serviço e utilize o runtime Docker.
 
+O container define `JAVA_TOOL_OPTIONS=-Xms64m -Xmx128m` como configuração inicial de heap. No Render, substitua
+o valor completo dessa variável para ajustar os limites sem alterar a imagem. Verifique também `JDK_JAVA_OPTIONS`,
+`_JAVA_OPTIONS` e o comando de inicialização para evitar opções conflitantes. A JVM registra o conteúdo de
+`JAVA_TOOL_OPTIONS` na inicialização; nunca coloque segredos nessa variável ou em argumentos da JVM.
+
+Para diagnóstico temporário, após verificar que nenhum argumento da JVM ou do comando contém dados sensíveis,
+acrescente as opções abaixo ao valor de `JAVA_TOOL_OPTIONS` no Render:
+
+```text
+-Xms64m -Xmx128m -XX:+PrintCommandLineFlags -Xlog:os+container=trace -Xlog:arguments=info
+```
+
+Os logs mostram o heap reconhecido, informações disponíveis sobre os limites do container e os argumentos JVM
+efetivos. O log de argumentos também pode incluir propriedades e argumentos da aplicação: não ative o diagnóstico
+se contiverem segredos. Remova as três opções de diagnóstico após a análise. O heap não limita a memória total
+do processo; monitore também o consumo do container e possíveis erros de falta de memória.
+
 ## Configuração de produção
 
 Ative o perfil `prod` com `SPRING_PROFILES_ACTIVE=prod`. Configure as variáveis no serviço, sem versionar segredos:
