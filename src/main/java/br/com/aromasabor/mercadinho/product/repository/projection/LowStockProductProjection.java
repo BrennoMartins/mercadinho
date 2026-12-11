@@ -8,5 +8,7 @@ public interface LowStockProductProjection {
 
     String getBarcode();
 
+    String getInternalCode();
+
     Integer getStock();
 }

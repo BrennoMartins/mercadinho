@@ -131,6 +131,7 @@ class DashboardInsightsRepositoryIT {
         ProductEntity zeroStock = createProduct("Zerado", 0, true);
         ProductEntity fiveStockZ = createProduct("Feijão", 5, true);
         ProductEntity fiveStockA = createProduct("Açúcar", 5, true);
+        ProductEntity internalCodeProduct = createProductWithInternalCode("Farinha", 2, "AS0000000001");
         createProduct("Acima do limite", 6, true);
         createProduct("Inativo", 1, false);
 
@@ -138,9 +139,16 @@ class DashboardInsightsRepositoryIT {
                 productRepository.findLowStockProducts(5);
 
         assertThat(lowStockProducts).extracting(LowStockProductProjection::getName)
-                .containsExactly("Zerado", "Açúcar", "Feijão");
+                .containsExactly("Zerado", "Farinha", "Açúcar", "Feijão");
         assertThat(lowStockProducts).extracting(LowStockProductProjection::getStock)
-                .containsExactly(0, 5, 5);
+                .containsExactly(0, 2, 5, 5);
+        assertThat(lowStockProducts).filteredOn(product -> product.getName().equals("Farinha"))
+                .singleElement()
+                .satisfies(product -> {
+                    assertThat(product.getId()).isEqualTo(internalCodeProduct.getId());
+                    assertThat(product.getBarcode()).isNull();
+                    assertThat(product.getInternalCode()).isEqualTo("AS0000000001");
+                });
         assertThat(lowStockProducts).filteredOn(product -> product.getName().equals("Açúcar"))
                 .singleElement()
                 .satisfies(product -> {
@@ -172,9 +180,27 @@ class DashboardInsightsRepositoryIT {
     }
 
     private ProductEntity createProduct(String name, int stock, boolean active) {
+        return createProduct(name, stock, active, null);
+    }
+
+    private ProductEntity createProductWithInternalCode(String name, int stock, String internalCode) {
         LocalDateTime now = LocalDateTime.of(2026, 10, 20, 8, 0);
         return productRepository.saveAndFlush(ProductEntity.builder()
-                .barcode(UUID.randomUUID().toString())
+                .internalCode(internalCode)
+                .name(name)
+                .price(new BigDecimal("10.00"))
+                .stock(stock)
+                .active(true)
+                .createdAt(now)
+                .updatedAt(now)
+                .build());
+    }
+
+    private ProductEntity createProduct(String name, int stock, boolean active, String internalCode) {
+        LocalDateTime now = LocalDateTime.of(2026, 10, 20, 8, 0);
+        return productRepository.saveAndFlush(ProductEntity.builder()
+                .barcode(internalCode == null ? UUID.randomUUID().toString() : null)
+                .internalCode(internalCode)
                 .name(name)
                 .price(new BigDecimal("10.00"))
                 .stock(stock)

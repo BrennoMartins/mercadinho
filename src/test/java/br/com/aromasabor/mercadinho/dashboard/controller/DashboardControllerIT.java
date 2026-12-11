@@ -1,12 +1,11 @@
 package br.com.aromasabor.mercadinho.dashboard.controller;
 
 import static org.mockito.Mockito.mock;
+import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
-import static org.hamcrest.Matchers.nullValue;
-
 import br.com.aromasabor.mercadinho.dashboard.dto.DashboardSummaryResponse;
 import br.com.aromasabor.mercadinho.dashboard.dto.LowStockProductResponse;
 import br.com.aromasabor.mercadinho.dashboard.dto.TopProductResponse;
@@ -80,13 +79,14 @@ class DashboardControllerIT {
     @Test
     void shouldReturnLowStockProductsWithIdentificationAndStockFields() throws Exception {
         when(dashboardInsightsService.getLowStockProducts())
-                .thenReturn(List.of(new LowStockProductResponse(8L, "Arroz", "789123", 0)));
+                .thenReturn(List.of(new LowStockProductResponse(8L, "Arroz", "789123", null, 0)));
 
         mockMvc.perform(get("/api/dashboard/low-stock"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].id").value(8))
                 .andExpect(jsonPath("$[0].name").value("Arroz"))
                 .andExpect(jsonPath("$[0].barcode").value("789123"))
+                .andExpect(jsonPath("$[0].internalCode").value(nullValue()))
                 .andExpect(jsonPath("$[0].stock").value(0));
     }
 }

@@ -87,6 +87,11 @@ class DashboardInsightsServiceTest {
             }
 
             @Override
+            public String getInternalCode() {
+                return null;
+            }
+
+            @Override
             public Integer getStock() {
                 return 0;
             }
@@ -100,6 +105,7 @@ class DashboardInsightsServiceTest {
             assertThat(lowStockProduct.getId()).isEqualTo(42L);
             assertThat(lowStockProduct.getName()).isEqualTo("Arroz");
             assertThat(lowStockProduct.getBarcode()).isEqualTo("789123");
+            assertThat(lowStockProduct.getInternalCode()).isNull();
             assertThat(lowStockProduct.getStock()).isZero();
         });
         verify(productRepository).findLowStockProducts(ProductStockPolicy.LOW_STOCK_THRESHOLD);

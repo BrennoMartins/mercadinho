@@ -1,10 +1,10 @@
 package br.com.aromasabor.mercadinho.product.dto;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.PositiveOrZero;
-import jakarta.validation.constraints.Digits;
 import java.math.BigDecimal;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
@@ -18,7 +18,6 @@ import lombok.Setter;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class ProductUpdateRequestDTO {
 
-    @NotBlank(message = "não pode estar vazio")
     private String barcode;
 
     @NotBlank(message = "não pode estar vazio")

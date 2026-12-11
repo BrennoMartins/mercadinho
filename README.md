@@ -8,6 +8,54 @@ Principais classes: `SaleService`, `SaleDiscountAllocator`, `SaleGrossProfitCalc
 (`getGrossProfitSummary`), `SalesReportService`, `DashboardService` e a migration
 `V11__add_historical_sale_item_financial_data.sql`. O consumo no frontend está descrito no README de `aroma-sabor-web`.
 
+## Identificadores de produtos
+
+`barcode` representa o código de fábrica cadastrado para o produto e é opcional. Se informado, o valor é preservado
+exatamente como recebido, inclusive zeros à esquerda; não é validado nem classificado como EAN/GTIN oficial.
+
+Se o código de fábrica estiver ausente, o backend gera `internalCode` usando a sequência PostgreSQL
+`product_internal_code_seq`, criada pela migration `V12__add_product_internal_code.sql`. O formato é `AS` seguido de
+10 dígitos, por exemplo `AS0000000001`. O cliente não pode escolher esse valor. O identificador interno permanece
+imutável em edições e reativações; códigos de fábrica existentes continuam sendo editáveis, mas não podem ser
+removidos nem convertidos acidentalmente em códigos internos. Em atualizações, omitir `barcode` ou enviá-lo como
+`null` mantém o identificador atual; uma string vazia não pode ser usada para removê-lo.
+
+As respostas expõem `barcode` e `internalCode` separadamente. Produtos com código de fábrica têm `internalCode` nulo;
+produtos sem ele recebem um código interno. O formato `AS` seguido de 10 dígitos é reservado aos códigos internos,
+sem distinção de caixa: um código de fábrica nesse formato não pode colidir com um código interno. Códigos de
+fábrica continuam sendo armazenados e consultados com sua grafia exata, inclusive quando diferem apenas na caixa.
+O scanner e o catálogo reconhecem códigos internos em qualquer combinação de caixa do prefixo.
+
+As tabelas `product_identifiers` e `product_reserved_identifier_claims`, mantidas por triggers, protegem essas regras
+no PostgreSQL, inclusive contra gravações concorrentes. A sequência percorre os valores de 1 a 9999999999 e reinicia
+em 1 ao chegar ao limite; códigos ocupados são ignorados. Se todo o espaço estiver ocupado, a criação retorna 409
+sem persistir o produto. A V12 inicia a sequência sem utilizar códigos de fábrica legados; a V13 a posiciona após
+o maior código interno existente, preservando todos os identificadores. A V13 interrompe a migração e informa os
+produtos envolvidos se encontrar uma colisão anterior, sem decidir automaticamente como resolvê-la.
+A V13 bloqueia gravações de produtos durante a atualização; planeje sua execução com as versões antigas da
+aplicação interrompidas.
+
+O banco verifica, no fim da transação, a correspondência entre os produtos, os identificadores e as reservas.
+Alterações diretas que deixem essas tabelas divergentes são revertidas; o mesmo vale para alterações do identificador
+ou do produto ao qual a reserva pertence. A V13 verifica a consistência dos registros anteriores antes de concluir.
+A aplicação e o Flyway usam, por padrão, o mesmo datasource e usuário; não se presume uma role separada ou privilégios
+revogados. As verificações não protegem contra um proprietário ou administrador que desative triggers, altere o
+esquema ou execute `TRUNCATE` diretamente nas tabelas auxiliares. Essas operações exigem controle administrativo.
+
+Novos códigos internos vão de `AS0000000001` a `AS9999999999`; `AS0000000000` não é gerado nem aceito em novas
+gravações. Um eventual código interno zero preexistente é preservado em edições que não o substituam, e um código
+de fábrica legado com esse valor permanece válido. O banco ordena os bloqueios de identificadores reservados em
+cada alteração. Em caso de deadlock ou falha de serialização traduzida pelo Spring, a API de produtos responde
+503; não há repetição automática da transação.
+
+**Histórico Flyway:** conforme confirmado antes desta alteração, V12 e V13 ainda não foram aplicadas em ambiente
+compartilhado; ambas podem ter checksums diferentes de versões de desenvolvimento anteriores. Para uma instalação
+isolada que já tenha aplicado uma versão anterior, faça backup e verifique seu histórico Flyway e os checksums
+das versões antigas contra uma cópia conhecida. Valide primeiro a atualização em uma cópia descartável, incluindo
+a resolução manual de eventuais conflitos. Somente após confirmar que as divergências de checksum correspondem às correções intencionais,
+um operador autorizado pode executar `repair` do Flyway para reconciliar o histórico e então aplicar a V13.
+`repair` não corrige dados nem deve ser executado automaticamente ou para esconder outras divergências.
+
 ## Execução com Docker
 
 Na raiz do backend, construa a imagem com `docker build -t mercadinho:local .`.

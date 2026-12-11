@@ -33,8 +33,11 @@ public class ProductEntity {
     @Column(name = "id")
     private Long id;
 
-    @Column(name = "barcode", nullable = false, unique = true, length = 50)
+    @Column(name = "barcode", nullable = true, unique = true, length = 50)
     private String barcode;
+
+    @Column(name = "internal_code", nullable = true, unique = true, length = 12)
+    private String internalCode;
 
     @Column(name = "name", nullable = false)
     private String name;

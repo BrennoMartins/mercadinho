@@ -60,6 +60,18 @@ public class GlobalExceptionHandler {
                 .body(Map.of("message", ex.getMessage()));
     }
 
+    @ExceptionHandler(InvalidProductIdentifierException.class)
+    public ResponseEntity<Map<String, String>> handleInvalidProductIdentifier(
+            InvalidProductIdentifierException ex) {
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                .body(Map.of("message", ex.getMessage()));
+    }
+
+    @ExceptionHandler(InternalCodeExhaustedException.class)
+    public ResponseEntity<Map<String, String>> handleInternalCodeExhausted(InternalCodeExhaustedException ex) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("message", ex.getMessage()));
+    }
+
     @ExceptionHandler(ProductCostNotDefinedException.class)
     public ResponseEntity<Map<String, String>> handleProductCostNotDefined(ProductCostNotDefinedException ex) {
         return ResponseEntity.status(HttpStatus.CONFLICT)

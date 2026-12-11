@@ -17,7 +17,65 @@ public interface ProductRepository extends JpaRepository<ProductEntity, Long> {
 
     Optional<ProductEntity> findByBarcode(String barcode);
 
-    boolean existsByBarcode(String barcode);
+    Optional<ProductEntity> findByInternalCode(String internalCode);
+
+    @Query("""
+            select p
+            from ProductEntity p
+            where p.barcode = :identifier or p.internalCode = :identifier
+            """)
+    Optional<ProductEntity> findByIdentifier(@Param("identifier") String identifier);
+
+    @Query(value = "SELECT nextval('product_internal_code_seq')", nativeQuery = true)
+    Long nextInternalCodeSequenceValue();
+
+    @Query(value = """
+            SELECT pg_advisory_xact_lock(hashtextextended(:identifier, 741930)) IS NULL
+            """, nativeQuery = true)
+    Boolean lockReservedIdentifier(@Param("identifier") String identifier);
+
+    @Query(value = """
+            SELECT EXISTS (
+                SELECT 1 FROM product_reserved_identifier_claims
+                WHERE identifier_key IN (
+                    concat('AS', substring(:identifier, 3)),
+                    concat('As', substring(:identifier, 3)),
+                    concat('aS', substring(:identifier, 3)),
+                    concat('as', substring(:identifier, 3))
+                )
+            )
+            """, nativeQuery = true)
+    boolean existsReservedIdentifier(@Param("identifier") String identifier);
+
+    @Query(value = """
+            SELECT count(DISTINCT substring(identifier_key FROM 3)::bigint) >=
+                (SELECT seqmax FROM pg_sequence WHERE seqrelid = 'product_internal_code_seq'::regclass)
+            FROM product_reserved_identifier_claims
+            WHERE substring(identifier_key FROM 3)::bigint BETWEEN 1 AND
+                (SELECT seqmax FROM pg_sequence WHERE seqrelid = 'product_internal_code_seq'::regclass)
+            """, nativeQuery = true)
+    boolean internalCodeSpaceExhausted();
+
+    @Query(value = """
+            SELECT EXISTS (
+                SELECT 1
+                FROM product_identifiers
+                WHERE identifier = :identifier
+            )
+            """, nativeQuery = true)
+    boolean existsByIdentifier(@Param("identifier") String identifier);
+
+    @Query(value = """
+            SELECT EXISTS (
+                SELECT 1
+                FROM product_identifiers
+                WHERE identifier = :identifier
+                  AND product_id <> :excludedProductId
+            )
+            """, nativeQuery = true)
+    boolean existsByIdentifierAndProductIdNot(
+            @Param("identifier") String identifier,
+            @Param("excludedProductId") Long excludedProductId);
 
     boolean existsByCategory_Id(Long categoryId);
 
@@ -36,6 +94,7 @@ public interface ProductRepository extends JpaRepository<ProductEntity, Long> {
                       and (
                           lower(p.name) like lower(concat('%', :nameSearch, '%')) escape '!'
                           or p.barcode = :barcodeSearch
+                          or p.internalCode = :internalCodeSearch
                       )
                     """,
             countQuery = """
@@ -46,11 +105,13 @@ public interface ProductRepository extends JpaRepository<ProductEntity, Long> {
                       and (
                           lower(p.name) like lower(concat('%', :nameSearch, '%')) escape '!'
                           or p.barcode = :barcodeSearch
+                          or p.internalCode = :internalCodeSearch
                       )
                     """)
     Page<ProductEntity> searchCatalog(
             @Param("nameSearch") String nameSearch,
             @Param("barcodeSearch") String barcodeSearch,
+            @Param("internalCodeSearch") String internalCodeSearch,
             @Param("categoryId") Long categoryId,
             @Param("active") boolean active,
             Pageable pageable);
@@ -59,6 +120,7 @@ public interface ProductRepository extends JpaRepository<ProductEntity, Long> {
             select p.id as id,
                    p.name as name,
                    p.barcode as barcode,
+                   p.internalCode as internalCode,
                    p.stock as stock
             from ProductEntity p
             where p.active = true

@@ -34,6 +34,7 @@ import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -102,6 +103,24 @@ class ProductControllerIT {
     }
 
     @Test
+    void shouldReturnControlledResponseForConcurrentWriteConflict() throws Exception {
+        ProductRequestDTO request = new ProductRequestDTO();
+        request.setName("Produto");
+        request.setCategoryId(2L);
+        request.setPrice(new BigDecimal("9.99"));
+        request.setStock(1);
+        when(productService.create(any(ProductRequestDTO.class)))
+                .thenThrow(new CannotAcquireLockException("deadlock detected"));
+
+        mockMvc.perform(post("/api/products")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.message").value("Conflito de operações simultâneas. Tente novamente."));
+        verify(productService).create(any(ProductRequestDTO.class));
+    }
+
+    @Test
     void shouldRejectInexistentCategory() throws Exception {
         ProductRequestDTO request = new ProductRequestDTO();
         request.setBarcode("9876543210123");
@@ -134,7 +153,7 @@ class ProductControllerIT {
                         .content(objectMapper.writeValueAsString(request)))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value("Erro de validação."))
-                .andExpect(jsonPath("$.errors.barcode").value("não pode estar vazio"))
+                .andExpect(jsonPath("$.errors.barcode").doesNotExist())
                 .andExpect(jsonPath("$.errors.price").value("deve ser maior ou igual a zero"));
     }
 

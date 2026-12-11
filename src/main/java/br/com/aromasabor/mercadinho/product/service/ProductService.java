@@ -14,6 +14,8 @@ import br.com.aromasabor.mercadinho.product.exception.CategoryNotFoundException;
 import br.com.aromasabor.mercadinho.product.exception.ProductAlreadyExistsException;
 import br.com.aromasabor.mercadinho.product.exception.ProductAlreadyActiveException;
 import br.com.aromasabor.mercadinho.product.exception.ProductCostNotDefinedException;
+import br.com.aromasabor.mercadinho.product.exception.InvalidProductIdentifierException;
+import br.com.aromasabor.mercadinho.product.exception.InternalCodeExhaustedException;
 import br.com.aromasabor.mercadinho.product.exception.InvalidProductCatalogQueryException;
 import br.com.aromasabor.mercadinho.product.exception.ProductNotFoundException;
 import br.com.aromasabor.mercadinho.product.exception.InsufficientStockForDiscardException;
@@ -29,6 +31,10 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
+import java.util.regex.Pattern;
+import org.hibernate.exception.ConstraintViolationException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -42,6 +48,13 @@ public class ProductService {
     private static final String MOVEMENT_TYPE_ADJUSTMENT = "ADJUSTMENT";
     private static final String MOVEMENT_TYPE_DISCARD = "DISCARD";
     private static final int PRODUCT_CATALOG_MAX_SIZE = 100;
+    private static final long MAX_INTERNAL_CODE = 9_999_999_999L;
+    private static final Pattern INTERNAL_CODE_PATTERN = Pattern.compile("AS\\d{10}", Pattern.CASE_INSENSITIVE);
+    private static final Set<String> PRODUCT_IDENTIFIER_CONSTRAINTS = Set.of(
+            "products_barcode_key",
+            "products_internal_code_key",
+            "product_identifiers_pkey",
+            "product_reserved_identifier_claims_pkey");
 
     private final ProductRepository productRepository;
     private final CategoryRepository categoryRepository;
@@ -57,15 +70,21 @@ public class ProductService {
 
     @Transactional
     public ProductResponseDTO create(ProductRequestDTO request) {
-        validateBarcodeAvailability(request.getBarcode(), null);
+        String barcode = normalizeBarcode(request.getBarcode());
+        if (barcode != null) {
+            validateIdentifierAvailability(barcode, null);
+        }
 
         CategoryEntity category = categoryRepository.findById(request.getCategoryId())
                 .orElseThrow(() -> new CategoryNotFoundException("Category not found with id: " + request.getCategoryId()));
 
+        String internalCode = barcode == null ? generateInternalCode() : null;
+
         LocalDateTime now = LocalDateTime.now();
 
         ProductEntity product = ProductEntity.builder()
-                .barcode(request.getBarcode())
+                .barcode(barcode)
+                .internalCode(internalCode)
                 .name(request.getName().toUpperCase(Locale.ROOT))
                 .category(category)
                 .price(request.getPrice())
@@ -76,7 +95,7 @@ public class ProductService {
                 .updatedAt(now)
                 .build();
 
-        return toResponse(productRepository.save(product));
+        return toResponse(saveProduct(product));
     }
 
     @Transactional(readOnly = true)
@@ -102,11 +121,14 @@ public class ProductService {
     }
 
     @Transactional(readOnly = true)
-    public ProductResponseDTO findByBarcode(String barcode) {
-        ProductEntity product = productRepository.findByBarcode(barcode)
-                .filter(ProductEntity::getActive)
-                .orElseThrow(() -> new ProductNotFoundException("Product not found with barcode: " + barcode));
-        return toResponse(product);
+    public ProductResponseDTO findByBarcode(String identifier) {
+        Optional<ProductEntity> product = productRepository.findByIdentifier(identifier);
+        if (product.isEmpty() && isInternalCodeFormat(identifier)) {
+            product = productRepository.findByInternalCode(identifier.toUpperCase(Locale.ROOT));
+        }
+
+        return toResponse(product.orElseThrow(
+                () -> new ProductNotFoundException("Product not found with identifier: " + identifier)));
     }
 
     @Transactional(readOnly = true)
@@ -146,6 +168,7 @@ public class ProductService {
         Page<ProductEntity> resultPage = productRepository.searchCatalog(
                 escapedNameSearch,
                 normalizedSearch,
+                isInternalCodeFormat(normalizedSearch) ? normalizedSearch.toUpperCase(Locale.ROOT) : normalizedSearch,
                 categoryId,
                 active,
                 PageRequest.of(page, size, Sort.by(Sort.Order.asc("name"), Sort.Order.asc("id"))));
@@ -164,9 +187,23 @@ public class ProductService {
                 .filter(ProductEntity::getActive)
                 .orElseThrow(() -> new ProductNotFoundException("Product not found with id: " + id));
 
-        if (request.getBarcode() != null && !request.getBarcode().isBlank()) {
-            validateBarcodeAvailability(request.getBarcode(), id);
-            product.setBarcode(request.getBarcode());
+        String requestedBarcode = normalizeBarcode(request.getBarcode());
+
+        if (request.getBarcode() != null && requestedBarcode == null
+                && product.getBarcode() != null && product.getInternalCode() == null) {
+            throw new InvalidProductIdentifierException("O código de fábrica não pode ser removido do produto.");
+        }
+        if (requestedBarcode != null && product.getInternalCode() != null && product.getBarcode() == null) {
+            throw new InvalidProductIdentifierException(
+                    "O código interno não pode ser substituído por um código de fábrica.");
+        }
+        if (requestedBarcode != null) {
+            validateIdentifierAvailability(requestedBarcode, id);
+            product.setBarcode(requestedBarcode);
+        }
+        if (product.getBarcode() == null && product.getInternalCode() == null
+                && requestedBarcode == null) {
+            throw new InvalidProductIdentifierException("O produto deve possuir ao menos um identificador.");
         }
 
         if (request.getName() != null && !request.getName().isBlank()) {
@@ -188,7 +225,7 @@ public class ProductService {
         }
 
         product.setUpdatedAt(LocalDateTime.now());
-        return toResponse(productRepository.save(product));
+        return toResponse(saveProduct(product));
     }
 
     @Transactional
@@ -211,12 +248,11 @@ public class ProductService {
             throw new ProductAlreadyActiveException("Produto já está ativo.");
         }
 
-        productRepository.findByBarcode(product.getBarcode())
-                .filter(existingProduct -> !existingProduct.getId().equals(id))
-                .ifPresent(existingProduct -> {
-                    throw new ProductAlreadyExistsException(
-                            "Product with barcode '" + product.getBarcode() + "' already exists.");
-                });
+        if (product.getBarcode() == null && product.getInternalCode() == null) {
+            throw new InvalidProductIdentifierException("O produto deve possuir ao menos um identificador.");
+        }
+        validateIdentifierAvailability(product.getBarcode(), id);
+        validateIdentifierAvailability(product.getInternalCode(), id);
 
         product.setActive(true);
         product.setUpdatedAt(LocalDateTime.now());
@@ -344,28 +380,74 @@ public class ProductService {
                 null);
     }
 
-    private void validateBarcodeAvailability(String barcode, Long excludedProductId) {
-        if (!productRepository.existsByBarcode(barcode)) {
+    private String normalizeBarcode(String barcode) {
+        return barcode == null || barcode.isBlank() ? null : barcode;
+    }
+
+    private boolean isInternalCodeFormat(String identifier) {
+        return identifier != null && INTERNAL_CODE_PATTERN.matcher(identifier).matches();
+    }
+
+    private String generateInternalCode() {
+        while (true) {
+            Long sequenceValue = productRepository.nextInternalCodeSequenceValue();
+            if (sequenceValue == null || sequenceValue < 1 || sequenceValue > MAX_INTERNAL_CODE) {
+                throw new IllegalStateException("A sequência retornou um código interno inválido.");
+            }
+            String internalCode = String.format(Locale.ROOT, "AS%010d", sequenceValue);
+            productRepository.lockReservedIdentifier(internalCode);
+            if (!productRepository.existsReservedIdentifier(internalCode)) {
+                return internalCode;
+            }
+            if (productRepository.internalCodeSpaceExhausted()) {
+                throw new InternalCodeExhaustedException("Não há códigos internos disponíveis.");
+            }
+        }
+    }
+
+    private void validateIdentifierAvailability(String identifier, Long excludedProductId) {
+        if (identifier == null) {
             return;
         }
 
-        if (excludedProductId == null) {
-            throw new ProductAlreadyExistsException("Product with barcode '" + barcode + "' already exists.");
+        boolean identifierExists = excludedProductId == null
+                ? productRepository.existsByIdentifier(identifier)
+                : productRepository.existsByIdentifierAndProductIdNot(identifier, excludedProductId);
+        if (identifierExists) {
+            throw new ProductAlreadyExistsException("Produto já cadastrado.");
         }
+    }
 
-        Long existingProductId = productRepository.findByBarcode(barcode)
-                .map(ProductEntity::getId)
-                .orElse(null);
-
-        if (!excludedProductId.equals(existingProductId)) {
-            throw new ProductAlreadyExistsException("Product with barcode '" + barcode + "' already exists.");
+    private ProductEntity saveProduct(ProductEntity product) {
+        try {
+            return productRepository.saveAndFlush(product);
+        } catch (DataIntegrityViolationException exception) {
+            if (isProductIdentifierConstraintViolation(exception)) {
+                throw new ProductAlreadyExistsException("Produto já cadastrado.");
+            }
+            throw exception;
         }
+    }
+
+    private boolean isProductIdentifierConstraintViolation(DataIntegrityViolationException exception) {
+        Throwable cause = exception;
+        while (cause != null) {
+            if (cause instanceof ConstraintViolationException constraintViolation) {
+                String constraintName = constraintViolation.getConstraintName();
+                if (constraintName != null && PRODUCT_IDENTIFIER_CONSTRAINTS.contains(constraintName)) {
+                    return true;
+                }
+            }
+            cause = cause.getCause();
+        }
+        return false;
     }
 
     private ProductResponseDTO toResponse(ProductEntity product) {
         ProductResponseDTO response = new ProductResponseDTO();
         response.setId(product.getId());
         response.setBarcode(product.getBarcode());
+        response.setInternalCode(product.getInternalCode());
         response.setName(product.getName());
         response.setPrice(product.getPrice());
         response.setCostPrice(product.getCostPrice());
