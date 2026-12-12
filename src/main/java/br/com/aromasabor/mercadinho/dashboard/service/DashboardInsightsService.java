@@ -53,6 +53,7 @@ public class DashboardInsightsService {
     }
 
     private LowStockProductResponse toLowStockProductResponse(LowStockProductProjection product) {
-        return new LowStockProductResponse(product.getId(), product.getName(), product.getBarcode(), product.getStock());
+        return new LowStockProductResponse(
+                product.getId(), product.getName(), product.getBarcode(), product.getInternalCode(), product.getStock());
     }
 }

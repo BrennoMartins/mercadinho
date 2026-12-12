@@ -14,9 +14,13 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import java.util.List;
+import java.util.Map;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -37,11 +41,13 @@ public class ProductController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    @Operation(summary = "Cadastrar produto")
+    @Operation(summary = "Cadastrar produto",
+            description = "Gera um código interno quando não é informado um código de fábrica.")
     @ApiResponse(responseCode = "201", description = "Produto cadastrado com sucesso")
     @ApiResponse(responseCode = "400", description = "Dados inválidos")
     @ApiResponse(responseCode = "404", description = "Categoria não encontrada")
     @ApiResponse(responseCode = "409", description = "Produto já cadastrado")
+    @ApiResponse(responseCode = "503", description = "Conflito concorrente; tente novamente")
     public ProductResponseDTO create(@Valid @RequestBody ProductRequestDTO request) {
         return productService.create(request);
     }
@@ -70,11 +76,14 @@ public class ProductController {
     }
 
     @GetMapping("/barcode/{barcode}")
-    @Operation(summary = "Buscar produto por código de barras")
+    @Operation(
+            summary = "Buscar produto por código de fábrica ou código interno",
+            description = "Retorna produtos ativos e inativos; o campo active informa a situação. "
+                    + "O código interno é consultado sem distinção entre maiúsculas e minúsculas.")
     @ApiResponse(responseCode = "200", description = "Produto encontrado")
     @ApiResponse(responseCode = "404", description = "Produto não encontrado")
-    public ProductResponseDTO findByBarcode(@PathVariable String barcode) {
-        return productService.findByBarcode(barcode);
+    public ProductResponseDTO findByBarcode(@PathVariable("barcode") String identifier) {
+        return productService.findByBarcode(identifier);
     }
 
     @GetMapping("/search")
@@ -89,7 +98,7 @@ public class ProductController {
     @GetMapping("/catalog")
     @Operation(
             summary = "Consultar catálogo administrativo de produtos",
-            description = "Pesquisa produtos ativos ou inativos por trecho do nome ou código de barras exato, "
+            description = "Pesquisa produtos ativos ou inativos por trecho do nome ou identificador exato, "
                     + "com filtros por categoria e paginação.")
     @ApiResponse(responseCode = "200", description = "Página de produtos retornada")
     @ApiResponse(responseCode = "400", description = "Parâmetros de consulta inválidos")
@@ -108,7 +117,8 @@ public class ProductController {
     @ApiResponse(responseCode = "200", description = "Produto atualizado com sucesso")
     @ApiResponse(responseCode = "400", description = "Dados inválidos")
     @ApiResponse(responseCode = "404", description = "Produto ou categoria não encontrado")
-    @ApiResponse(responseCode = "409", description = "Barcode já cadastrado")
+    @ApiResponse(responseCode = "409", description = "Identificador já cadastrado")
+    @ApiResponse(responseCode = "503", description = "Conflito concorrente; tente novamente")
     public ProductResponseDTO update(@PathVariable Long id, @Valid @RequestBody ProductUpdateRequestDTO request) {
         return productService.update(id, request);
     }
@@ -128,7 +138,7 @@ public class ProductController {
             description = "Reativa o produto existente sem alterar estoque ou dados cadastrais.")
     @ApiResponse(responseCode = "200", description = "Produto reativado com sucesso")
     @ApiResponse(responseCode = "404", description = "Produto não encontrado")
-    @ApiResponse(responseCode = "409", description = "Produto já está ativo ou código de barras em conflito")
+    @ApiResponse(responseCode = "409", description = "Produto já está ativo ou identificador em conflito")
     public ProductResponseDTO reactivate(@PathVariable Long id) {
         return productService.reactivate(id);
     }
@@ -169,5 +179,11 @@ public class ProductController {
     public StockMovementResponseDTO discardStock(@PathVariable Long id,
                                                  @Valid @RequestBody StockDiscardRequestDTO request) {
         return productService.discardStock(id, request);
+    }
+
+    @ExceptionHandler(PessimisticLockingFailureException.class)
+    public ResponseEntity<Map<String, String>> handleConcurrentWrite(PessimisticLockingFailureException exception) {
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .body(Map.of("message", "Conflito de operações simultâneas. Tente novamente."));
     }
 }

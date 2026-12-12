@@ -37,6 +37,8 @@ import java.util.Optional;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.hibernate.exception.ConstraintViolationException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -75,9 +77,9 @@ class ProductServiceTest {
                 .createdAt(LocalDateTime.now())
                 .build();
 
-        when(productRepository.existsByBarcode("7894900011517")).thenReturn(false);
+        when(productRepository.existsByIdentifier("7894900011517")).thenReturn(false);
         when(categoryRepository.findById(2L)).thenReturn(Optional.of(category));
-        when(productRepository.save(any(ProductEntity.class))).thenAnswer(invocation -> {
+        when(productRepository.saveAndFlush(any(ProductEntity.class))).thenAnswer(invocation -> {
             ProductEntity product = invocation.getArgument(0);
             product.setId(1L);
             return product;
@@ -87,6 +89,7 @@ class ProductServiceTest {
 
         assertThat(response).isNotNull();
         assertThat(response.getBarcode()).isEqualTo("7894900011517");
+        assertThat(response.getInternalCode()).isNull();
         assertThat(response.getName()).isEqualTo("COCA-COLA 2L");
         assertThat(response.getCategory()).isNotNull();
         assertThat(response.getCategory().getId()).isEqualTo(2L);
@@ -94,7 +97,77 @@ class ProductServiceTest {
         assertThat(response.getCostPrice()).isEqualByComparingTo("6.25");
         assertThat(response.getStock()).isEqualTo(20);
         assertThat(response.getActive()).isTrue();
-        verify(productRepository).save(any(ProductEntity.class));
+        verify(productRepository).saveAndFlush(any(ProductEntity.class));
+    }
+
+    @Test
+    void shouldGenerateAnInternalCodeWhenBarcodeIsBlank() {
+        ProductRequestDTO request = new ProductRequestDTO();
+        request.setBarcode("   ");
+        request.setName("Produto sem código de fábrica");
+        request.setCategoryId(2L);
+        request.setPrice(new BigDecimal("9.99"));
+        request.setStock(2);
+        CategoryEntity category = CategoryEntity.builder()
+                .id(2L)
+                .name("Mercearia")
+                .createdAt(LocalDateTime.now())
+                .build();
+
+        when(categoryRepository.findById(2L)).thenReturn(Optional.of(category));
+        when(productRepository.nextInternalCodeSequenceValue()).thenReturn(1L);
+        when(productRepository.existsReservedIdentifier("AS0000000001")).thenReturn(false);
+        when(productRepository.saveAndFlush(any(ProductEntity.class))).thenAnswer(invocation -> {
+            ProductEntity product = invocation.getArgument(0);
+            product.setId(1L);
+            return product;
+        });
+
+        ProductResponseDTO response = productService.create(request);
+
+        assertThat(response.getBarcode()).isNull();
+        assertThat(response.getInternalCode()).isEqualTo("AS0000000001");
+    }
+
+    @Test
+    void shouldRejectAnInvalidInternalSequenceValue() {
+        ProductRequestDTO request = new ProductRequestDTO();
+        request.setName("Produto");
+        request.setCategoryId(2L);
+        CategoryEntity category = CategoryEntity.builder().id(2L).name("Mercearia").build();
+        when(categoryRepository.findById(2L)).thenReturn(Optional.of(category));
+        when(productRepository.nextInternalCodeSequenceValue()).thenReturn(0L);
+
+        assertThatThrownBy(() -> productService.create(request))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("A sequência retornou um código interno inválido.");
+        verify(productRepository, never()).saveAndFlush(any(ProductEntity.class));
+    }
+
+    @Test
+    void shouldTranslateRacingIdentifierConstraintViolationsToProductConflict() {
+        ProductRequestDTO request = new ProductRequestDTO();
+        request.setBarcode("789999");
+        request.setName("Produto concorrente");
+        request.setCategoryId(2L);
+        request.setPrice(new BigDecimal("4.50"));
+        request.setStock(1);
+        CategoryEntity category = CategoryEntity.builder()
+                .id(2L)
+                .name("Mercearia")
+                .createdAt(LocalDateTime.now())
+                .build();
+
+        when(productRepository.existsByIdentifier("789999")).thenReturn(false);
+        when(categoryRepository.findById(2L)).thenReturn(Optional.of(category));
+        when(productRepository.saveAndFlush(any(ProductEntity.class)))
+                .thenThrow(new DataIntegrityViolationException(
+                        "duplicate identifier",
+                        new ConstraintViolationException("duplicate identifier", null, "product_identifiers_pkey")));
+
+        assertThatThrownBy(() -> productService.create(request))
+                .isInstanceOf(ProductAlreadyExistsException.class)
+                .hasMessage("Produto já cadastrado.");
     }
 
     @Test
@@ -112,9 +185,9 @@ class ProductServiceTest {
                 .createdAt(LocalDateTime.now())
                 .build();
 
-        when(productRepository.existsByBarcode("7894900011518")).thenReturn(false);
+        when(productRepository.existsByIdentifier("7894900011518")).thenReturn(false);
         when(categoryRepository.findById(2L)).thenReturn(Optional.of(category));
-        when(productRepository.save(any(ProductEntity.class))).thenAnswer(invocation -> {
+        when(productRepository.saveAndFlush(any(ProductEntity.class))).thenAnswer(invocation -> {
             ProductEntity product = invocation.getArgument(0);
             product.setId(2L);
             return product;
@@ -123,7 +196,7 @@ class ProductServiceTest {
         ProductResponseDTO response = productService.create(request);
         ArgumentCaptor<ProductEntity> productCaptor = ArgumentCaptor.forClass(ProductEntity.class);
 
-        verify(productRepository).save(productCaptor.capture());
+        verify(productRepository).saveAndFlush(productCaptor.capture());
         assertThat(productCaptor.getValue().getName()).isEqualTo("CAFÉ-COLA 2 LITROS");
         assertThat(response.getName()).isEqualTo("CAFÉ-COLA 2 LITROS");
     }
@@ -137,13 +210,13 @@ class ProductServiceTest {
         request.setPrice(new BigDecimal("9.99"));
         request.setStock(20);
 
-        when(productRepository.existsByBarcode("7894900011517")).thenReturn(true);
+        when(productRepository.existsByIdentifier("7894900011517")).thenReturn(true);
 
         assertThatThrownBy(() -> productService.create(request))
                 .isInstanceOf(ProductAlreadyExistsException.class)
-                .hasMessageContaining("already exists");
+                .hasMessage("Produto já cadastrado.");
 
-        verify(productRepository, never()).save(any(ProductEntity.class));
+        verify(productRepository, never()).saveAndFlush(any(ProductEntity.class));
     }
 
     @Test
@@ -216,7 +289,7 @@ class ProductServiceTest {
                 .build();
         PageRequest pageable = PageRequest.of(
                 0, 5, Sort.by(Sort.Order.asc("name"), Sort.Order.asc("id")));
-        when(productRepository.searchCatalog("100!% Natural", "100% Natural", 4L, true, pageable))
+        when(productRepository.searchCatalog("100!% Natural", "100% Natural", "100% Natural", 4L, true, pageable))
                 .thenReturn(new PageImpl<>(List.of(product), pageable, 7));
 
         ProductCatalogResponseDTO response = productService.searchCatalog("  100% Natural  ", 4L, true, 0, 5);
@@ -244,14 +317,14 @@ class ProductServiceTest {
                 .hasMessageContaining("size");
 
         verify(productRepository, never())
-                .searchCatalog(any(), any(), any(), anyBoolean(), any());
+                .searchCatalog(any(), any(), any(), any(), anyBoolean(), any());
     }
 
     @Test
     void shouldAllowMaximumCatalogPageSize() {
         PageRequest pageable = PageRequest.of(
                 0, 100, Sort.by(Sort.Order.asc("name"), Sort.Order.asc("id")));
-        when(productRepository.searchCatalog("name", "name", null, false, pageable))
+        when(productRepository.searchCatalog("name", "name", "name", null, false, pageable))
                 .thenReturn(new PageImpl<>(List.of(), pageable, 0));
 
         ProductCatalogResponseDTO response = productService.searchCatalog("name", null, false, 0, 100);
@@ -281,7 +354,7 @@ class ProductServiceTest {
                 .build();
 
         when(productRepository.findByIdForUpdate(17L)).thenReturn(Optional.of(product));
-        when(productRepository.findByBarcode("78917")).thenReturn(Optional.of(product));
+        when(productRepository.existsByIdentifierAndProductIdNot("78917", 17L)).thenReturn(false);
         when(productRepository.save(product)).thenReturn(product);
 
         ProductResponseDTO response = productService.reactivate(17L);
@@ -331,13 +404,8 @@ class ProductServiceTest {
                 .barcode("78919")
                 .active(false)
                 .build();
-        ProductEntity conflictingProduct = ProductEntity.builder()
-                .id(20L)
-                .barcode("78919")
-                .active(true)
-                .build();
         when(productRepository.findByIdForUpdate(19L)).thenReturn(Optional.of(inactiveProduct));
-        when(productRepository.findByBarcode("78919")).thenReturn(Optional.of(conflictingProduct));
+        when(productRepository.existsByIdentifierAndProductIdNot("78919", 19L)).thenReturn(true);
 
         assertThatThrownBy(() -> productService.reactivate(19L))
                 .isInstanceOf(ProductAlreadyExistsException.class);
@@ -354,14 +422,13 @@ class ProductServiceTest {
         request.setPrice(new BigDecimal("9.99"));
         request.setStock(20);
 
-        when(productRepository.existsByBarcode("7894900011517")).thenReturn(false);
         when(categoryRepository.findById(99L)).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> productService.create(request))
                 .isInstanceOf(CategoryNotFoundException.class)
                 .hasMessageContaining("99");
 
-        verify(productRepository, never()).save(any(ProductEntity.class));
+        verify(productRepository, never()).saveAndFlush(any(ProductEntity.class));
     }
 
     @Test
@@ -692,11 +759,12 @@ class ProductServiceTest {
 
         when(productRepository.findById(16L)).thenReturn(Optional.of(product));
         when(categoryRepository.findById(2L)).thenReturn(Optional.of(category));
-        when(productRepository.save(product)).thenReturn(product);
+        when(productRepository.saveAndFlush(product)).thenReturn(product);
 
         ProductResponseDTO response = productService.update(16L, request);
 
         assertThat(response.getName()).isEqualTo("CAFÉ ESPECIAL 2 TIPO A");
+        assertThat(response.getBarcode()).isEqualTo("78916");
         assertThat(product.getName()).isEqualTo("CAFÉ ESPECIAL 2 TIPO A");
         assertThat(response.getPrice()).isEqualByComparingTo("12.50");
         assertThat(response.getCostPrice()).isEqualByComparingTo("8.40");
@@ -729,7 +797,7 @@ class ProductServiceTest {
 
         when(productRepository.findById(17L)).thenReturn(Optional.of(product));
         when(categoryRepository.findById(2L)).thenReturn(Optional.of(category));
-        when(productRepository.save(product)).thenReturn(product);
+        when(productRepository.saveAndFlush(product)).thenReturn(product);
 
         ProductResponseDTO response = productService.update(17L, request);
 
@@ -752,9 +820,9 @@ class ProductServiceTest {
                 .createdAt(LocalDateTime.now())
                 .build();
 
-        when(productRepository.existsByBarcode("7894900011519")).thenReturn(false);
+        when(productRepository.existsByIdentifier("7894900011519")).thenReturn(false);
         when(categoryRepository.findById(2L)).thenReturn(Optional.of(category));
-        when(productRepository.save(any(ProductEntity.class))).thenAnswer(invocation -> {
+        when(productRepository.saveAndFlush(any(ProductEntity.class))).thenAnswer(invocation -> {
             ProductEntity product = invocation.getArgument(0);
             product.setId(3L);
             return product;

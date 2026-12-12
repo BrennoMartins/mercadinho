@@ -8,6 +8,118 @@ Principais classes: `SaleService`, `SaleDiscountAllocator`, `SaleGrossProfitCalc
 (`getGrossProfitSummary`), `SalesReportService`, `DashboardService` e a migration
 `V11__add_historical_sale_item_financial_data.sql`. O consumo no frontend está descrito no README de `aroma-sabor-web`.
 
+## Identificadores de produtos
+
+`barcode` representa o código de fábrica cadastrado para o produto e é opcional. Se informado, o valor é preservado
+exatamente como recebido, inclusive zeros à esquerda; não é validado nem classificado como EAN/GTIN oficial.
+
+Se o código de fábrica estiver ausente, o backend gera `internalCode` usando a sequência PostgreSQL
+`product_internal_code_seq`, criada pela migration `V12__add_product_internal_code.sql`. O formato é `AS` seguido de
+10 dígitos, por exemplo `AS0000000001`. O cliente não pode escolher esse valor. O identificador interno permanece
+imutável em edições e reativações; códigos de fábrica existentes continuam sendo editáveis, mas não podem ser
+removidos nem convertidos acidentalmente em códigos internos. Em atualizações, omitir `barcode` ou enviá-lo como
+`null` mantém o identificador atual; uma string vazia não pode ser usada para removê-lo.
+
+As respostas expõem `barcode` e `internalCode` separadamente. Produtos com código de fábrica têm `internalCode` nulo;
+produtos sem ele recebem um código interno. O formato `AS` seguido de 10 dígitos é reservado aos códigos internos,
+sem distinção de caixa: um código de fábrica nesse formato não pode colidir com um código interno. Códigos de
+fábrica continuam sendo armazenados e consultados com sua grafia exata, inclusive quando diferem apenas na caixa.
+O scanner e o catálogo reconhecem códigos internos em qualquer combinação de caixa do prefixo.
+
+As tabelas `product_identifiers` e `product_reserved_identifier_claims`, mantidas por triggers, protegem essas regras
+no PostgreSQL, inclusive contra gravações concorrentes. A sequência percorre os valores de 1 a 9999999999 e reinicia
+em 1 ao chegar ao limite; códigos ocupados são ignorados. Se todo o espaço estiver ocupado, a criação retorna 409
+sem persistir o produto. A V12 inicia a sequência sem utilizar códigos de fábrica legados; a V13 a posiciona após
+o maior código interno existente, preservando todos os identificadores. A V13 interrompe a migração e informa os
+produtos envolvidos se encontrar uma colisão anterior, sem decidir automaticamente como resolvê-la.
+A V13 bloqueia gravações de produtos durante a atualização; planeje sua execução com as versões antigas da
+aplicação interrompidas.
+
+O banco verifica, no fim da transação, a correspondência entre os produtos, os identificadores e as reservas.
+Alterações diretas que deixem essas tabelas divergentes são revertidas; o mesmo vale para alterações do identificador
+ou do produto ao qual a reserva pertence. A V13 verifica a consistência dos registros anteriores antes de concluir.
+As verificações não protegem contra um proprietário ou administrador que desative triggers, altere o esquema ou
+execute `TRUNCATE` diretamente nas tabelas auxiliares. Essas operações exigem controle administrativo.
+
+### Roles de migração e execução
+
+A V14 preserva V12/V13 e limita as duas funções que sincronizam identificadores: elas são `SECURITY DEFINER`,
+pertencem à role de migração, têm `search_path` fixo, referenciam as tabelas pelo schema e recusam triggers
+vinculados a outras tabelas. A V14 revoga o acesso de execução dessas funções a `PUBLIC` e a outros destinatários
+previamente autorizados. Os testes também cobrem triggers indevidos criados antes da V14.
+
+Essa abordagem permite que a role de execução tenha apenas leitura nas tabelas auxiliares. Manter as funções como
+`SECURITY INVOKER` exigiria conceder escrita direta nessas tabelas à aplicação; conceder somente leitura sem a V14
+interromperia os cadastros e edições. Não conceda execução das funções privilegiadas a outras roles nem permita que
+roles não confiáveis alterem as funções, triggers ou o schema da aplicação.
+
+Em um banco dedicado, uma role de migração não administrativa e sem memberships deve ser proprietária do schema e
+dos seus objetos V1–V14, executar o Flyway e manter DDL, funções e triggers. Em particular, não use superusuário
+como proprietário das funções `SECURITY DEFINER`. Antes de migrar um banco existente, confirme os proprietários e os
+privilégios efetivos: criar uma nova role não transfere automaticamente a propriedade dos objetos antigos. A role de execução
+deve ser um login distinto, sem ownership, memberships, privilégios administrativos, `CREATE` ou `TEMPORARY` no
+banco, `CREATE` em schemas, nem possibilidade de assumir a role de migração. Não reutilize essa role em outros bancos
+sem avaliar seus privilégios neles.
+
+Após V14, o roteiro **operacional separado** `src/main/resources/db/roles/grant_runtime.sql` concede:
+
+| Objeto | Privilégios da role de execução |
+| --- | --- |
+| `categories` | `SELECT`, `INSERT`, `UPDATE`, `DELETE` |
+| `products`, `turns` | `SELECT`, `INSERT`, `UPDATE` |
+| `sales`, `sale_items`, `stock_movements` | `SELECT`, `INSERT` |
+| `product_identifiers`, `product_reserved_identifier_claims` | `SELECT` |
+| Sequências de IDs e `product_internal_code_seq` | `USAGE` |
+| Schema e função de verificação de integridade | `USAGE` e `EXECUTE`, respectivamente |
+
+O roteiro verifica a role de migração e o ownership do schema; revoga concessões diretas existentes nas tabelas
+listadas, no histórico Flyway padrão e nas sequências antes de aplicar a lista; e confirma os acessos exigidos.
+Ele rejeita ownership, membership, privilégios administrativos, DDL, `TRUNCATE` ou `TRIGGER` nas tabelas do banco,
+escrita nas auxiliares e outras concessões excessivas verificadas mesmo quando vierem de `PUBLIC`. Ele não cria roles
+nem remove concessões a `PUBLIC` ou de outras roles. Requer `CONNECT` já concedido e não configura privilégios para
+funcionalidades futuras. Configurações Flyway que alterem o nome ou schema do histórico exigem revisão adicional.
+
+Por exemplo, a partir da raiz do projeto, um operador autorizado pode usar `psql` conectado **como role proprietária
+de migração**, com conexão configurada por um serviço local seguro, sem senha no comando:
+
+```text
+psql "service=<servico-configurado>" -v ON_ERROR_STOP=1 -v app_schema=<schema> -v runtime_role=<role-runtime>
+BEGIN;
+SET LOCAL search_path TO :"app_schema", pg_catalog;
+SELECT set_config('aromasabor.runtime_role', :'runtime_role', true);
+\i src/main/resources/db/roles/grant_runtime.sql
+COMMIT;
+```
+
+O schema selecionado deve ser o schema real da aplicação. Em caso de erro, interrompa e revise o ambiente antes de
+prosseguir. PostgreSQL pode conceder `TEMPORARY` no banco ou `CREATE` no schema `public` a `PUBLIC`; corrigir essas
+concessões pode afetar outros usuários. Um administrador deve avaliar previamente seu impacto e preparar um banco
+dedicado; o roteiro não altera essas concessões globais automaticamente. Revise também propriedades de funções,
+privilégios efetivos, outras roles e alterações futuras de permissões.
+
+Por padrão, a aplicação ainda habilita Flyway com o datasource configurado. Para manter credenciais de migração fora
+do processo de execução, execute o Flyway em uma etapa separada e autorizada, usando as migrations do mesmo artefato,
+e inicie a aplicação com `SPRING_FLYWAY_ENABLED=false` e `DB_USERNAME`/`DB_PASSWORD` da role de execução. Garanta que
+todas as migrations tenham concluído antes de subir o serviço. Alternativamente, Spring aceita configuração Flyway
+separada (`SPRING_FLYWAY_URL`, `SPRING_FLYWAY_USER`, `SPRING_FLYWAY_PASSWORD`), mas manter essas credenciais no
+serviço concede ao processo acesso de migração e não oferece o mesmo isolamento. Nenhuma role, credencial ou
+configuração de produção é criada automaticamente. Para um schema diferente do padrão da conexão, configure também
+o schema da aplicação e do Flyway de forma consistente, por exemplo com `SPRING_DATASOURCE_HIKARI_SCHEMA` para o pool.
+
+Novos códigos internos vão de `AS0000000001` a `AS9999999999`; `AS0000000000` não é gerado nem aceito em novas
+gravações. Um eventual código interno zero preexistente é preservado em edições que não o substituam, e um código
+de fábrica legado com esse valor permanece válido. O banco ordena os bloqueios de identificadores reservados em
+cada alteração. Em caso de deadlock ou falha de serialização traduzida pelo Spring, a API de produtos responde
+503; não há repetição automática da transação.
+
+**Histórico Flyway:** conforme confirmado antes desta alteração, V12 e V13 ainda não foram aplicadas em ambiente
+compartilhado; ambas podem ter checksums diferentes de versões de desenvolvimento anteriores. Para uma instalação
+isolada que já tenha aplicado uma versão anterior, faça backup e verifique seu histórico Flyway e os checksums
+das versões antigas contra uma cópia conhecida. Valide primeiro a atualização em uma cópia descartável, incluindo
+a resolução manual de eventuais conflitos. Somente após confirmar que as divergências de checksum correspondem às correções intencionais,
+um operador autorizado pode executar `repair` do Flyway para reconciliar o histórico e então aplicar a V13.
+`repair` não corrige dados nem deve ser executado automaticamente ou para esconder outras divergências.
+
 ## Execução com Docker
 
 Na raiz do backend, construa a imagem com `docker build -t mercadinho:local .`.
