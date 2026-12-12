@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.Locale;
 import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.MigrationVersion;
@@ -81,6 +82,64 @@ class ProductIdentifierMigrationIT {
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT nextval('product_internal_code_seq')",
                 Long.class)).isEqualTo(1L);
+    }
+
+    @Test
+    void shouldMigrateAndSynchronizeIdentifiersWithOneApplicationRole() {
+        JdbcTemplate admin = new JdbcTemplate(DATA_SOURCE);
+        admin.execute("CREATE ROLE single_application_role LOGIN PASSWORD 'test'");
+        admin.execute(
+                "CREATE SCHEMA single_application_schema AUTHORIZATION single_application_role");
+
+        PGSimpleDataSource applicationDataSource = new PGSimpleDataSource();
+        applicationDataSource.setURL(POSTGRES.getJdbcUrl("single_application_role", "postgres"));
+        applicationDataSource.setUser("single_application_role");
+        applicationDataSource.setPassword("test");
+        applicationDataSource.setCurrentSchema("single_application_schema");
+
+        Flyway.configure()
+                .dataSource(applicationDataSource)
+                .schemas("single_application_schema")
+                .defaultSchema("single_application_schema")
+                .locations("classpath:db/migration")
+                .load()
+                .migrate();
+
+        JdbcTemplate application = new JdbcTemplate(applicationDataSource);
+        assertThat(application.queryForObject("SELECT current_user", String.class))
+                .isEqualTo("single_application_role");
+        assertThat(application.queryForObject("""
+                SELECT count(*)
+                FROM pg_catalog.pg_proc p
+                JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+                WHERE n.nspname = 'single_application_schema'
+                  AND p.proname IN ('sync_product_identifiers', 'sync_reserved_identifier_claims')
+                  AND p.prosecdef
+                  AND p.proowner = current_user::pg_catalog.regrole
+                """, Integer.class)).isEqualTo(2);
+
+        application.update("""
+                INSERT INTO products (barcode, name, category_id, price, stock, active)
+                VALUES (?, 'Factory product', 1, 4.50, 0, true)
+                """, "00001234");
+        long sequenceValue = application.queryForObject(
+                "SELECT nextval('single_application_schema.product_internal_code_seq')", Long.class);
+        String internalCode = String.format(Locale.ROOT, "AS%010d", sequenceValue);
+        application.update("""
+                INSERT INTO products (internal_code, name, category_id, price, stock, active)
+                VALUES (?, 'Internal product', 1, 4.50, 0, true)
+                """, internalCode);
+
+        assertThat(application.queryForObject(
+                "SELECT count(*) FROM product_identifiers", Integer.class)).isEqualTo(2);
+        assertThat(application.queryForObject(
+                "SELECT count(*) FROM product_reserved_identifier_claims", Integer.class)).isEqualTo(4);
+
+        application.update("UPDATE products SET barcode = ? WHERE barcode = ?", "00005678", "00001234");
+        assertThat(application.queryForObject(
+                "SELECT count(*) FROM product_identifiers WHERE identifier = '00001234'", Integer.class)).isZero();
+        assertThat(application.queryForObject(
+                "SELECT count(*) FROM product_identifiers WHERE identifier = '00005678'", Integer.class)).isEqualTo(1);
     }
 
     @Test
